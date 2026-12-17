@@ -702,7 +702,7 @@ impl Render for Preview {
                 MouseButton::Left,
                 cx.listener(|this, _: &MouseUpEvent, _, _| this.drag_from = None),
             )
-            .on_scroll_wheel(cx.listener(|this, e: &ScrollWheelEvent, _, cx| {
+            .on_scroll(cx.listener(|this, e: &ScrollEvent, _, cx| {
                 let d = e.delta.pixel_delta(px(16.));
                 this.zoom = (this.zoom * (1.0 - f32::from(d.y) * 0.002)).clamp(0.05, 50.0);
                 this.openscad_image = None;

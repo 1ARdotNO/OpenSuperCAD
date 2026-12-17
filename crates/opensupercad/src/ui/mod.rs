@@ -157,42 +157,64 @@ fn register_openscad_language() {
     );
 }
 
+/// A shortcut with the platform's main modifier: Cmd on macOS, Ctrl
+/// elsewhere. GPUI only resolves its own `secondary-` alias when bindings are
+/// loaded with the host OS, so `KeyBinding::new` needs the key spelled out.
+#[cfg(target_os = "macos")]
+macro_rules! secondary {
+    ($key:literal) => {
+        concat!("cmd-", $key)
+    };
+}
+#[cfg(not(target_os = "macos"))]
+macro_rules! secondary {
+    ($key:literal) => {
+        concat!("ctrl-", $key)
+    };
+}
+
 fn bind_keys(cx: &mut App) {
+    cx.bind_keys(key_bindings());
+}
+
+/// Every shortcut. `KeyBinding::new` panics on a keystroke GPUI can't
+/// parse, so building the list is tested on its own.
+fn key_bindings() -> Vec<KeyBinding> {
     let ws = Some("Workspace");
-    cx.bind_keys([
-        KeyBinding::new("secondary-q", Quit, None),
-        KeyBinding::new("secondary-o", OpenFolder, ws),
-        KeyBinding::new("secondary-shift-p", CommandPalette, ws),
-        KeyBinding::new("secondary-,", OpenSettings, ws),
-        KeyBinding::new("secondary-p", FindFile, ws),
-        KeyBinding::new("secondary-alt-o", RecentProjects, ws),
-        KeyBinding::new("secondary-n", NewFile, ws),
-        KeyBinding::new("secondary-s", Save, ws),
-        KeyBinding::new("secondary-w", CloseTab, ws),
+    vec![
+        KeyBinding::new(secondary!("q"), Quit, None),
+        KeyBinding::new(secondary!("o"), OpenFolder, ws),
+        KeyBinding::new(secondary!("shift-p"), CommandPalette, ws),
+        KeyBinding::new(secondary!(","), OpenSettings, ws),
+        KeyBinding::new(secondary!("p"), FindFile, ws),
+        KeyBinding::new(secondary!("alt-o"), RecentProjects, ws),
+        KeyBinding::new(secondary!("n"), NewFile, ws),
+        KeyBinding::new(secondary!("s"), Save, ws),
+        KeyBinding::new(secondary!("w"), CloseTab, ws),
         KeyBinding::new("ctrl-tab", NextTab, ws),
         KeyBinding::new("ctrl-shift-tab", PrevTab, ws),
-        KeyBinding::new("secondary-r", Reload, ws),
+        KeyBinding::new(secondary!("r"), Reload, ws),
         KeyBinding::new("f5", PreviewDesign, ws),
         KeyBinding::new("f6", RenderDesign, ws),
         KeyBinding::new("f7", ExportStl, ws),
-        KeyBinding::new("secondary-shift-e", ExportAs, ws),
-        KeyBinding::new("secondary-alt-s", Checkpoint, ws),
-        KeyBinding::new("secondary-shift-n", NewThread, ws),
+        KeyBinding::new(secondary!("shift-e"), ExportAs, ws),
+        KeyBinding::new(secondary!("alt-s"), Checkpoint, ws),
+        KeyBinding::new(secondary!("shift-n"), NewThread, ws),
         KeyBinding::new("escape", StopAgent, Some("AgentPanel")),
-        KeyBinding::new("secondary-b", ToggleProjectPanel, ws),
-        KeyBinding::new("secondary-j", ToggleConsole, ws),
-        KeyBinding::new("secondary-?", ToggleAgentPanel, ws),
-        KeyBinding::new("secondary-shift-/", ToggleAgentPanel, ws),
-        KeyBinding::new("secondary-shift-g", FocusGit, ws),
-        KeyBinding::new("secondary-4", ViewTop, ws),
-        KeyBinding::new("secondary-5", ViewBottom, ws),
-        KeyBinding::new("secondary-6", ViewLeft, ws),
-        KeyBinding::new("secondary-7", ViewRight, ws),
-        KeyBinding::new("secondary-8", ViewFront, ws),
-        KeyBinding::new("secondary-9", ViewBack, ws),
-        KeyBinding::new("secondary-0", ViewDiagonal, ws),
-        KeyBinding::new("secondary-shift-0", ResetView, ws),
-    ]);
+        KeyBinding::new(secondary!("b"), ToggleProjectPanel, ws),
+        KeyBinding::new(secondary!("j"), ToggleConsole, ws),
+        KeyBinding::new(secondary!("?"), ToggleAgentPanel, ws),
+        KeyBinding::new(secondary!("shift-/"), ToggleAgentPanel, ws),
+        KeyBinding::new(secondary!("shift-g"), FocusGit, ws),
+        KeyBinding::new(secondary!("4"), ViewTop, ws),
+        KeyBinding::new(secondary!("5"), ViewBottom, ws),
+        KeyBinding::new(secondary!("6"), ViewLeft, ws),
+        KeyBinding::new(secondary!("7"), ViewRight, ws),
+        KeyBinding::new(secondary!("8"), ViewFront, ws),
+        KeyBinding::new(secondary!("9"), ViewBack, ws),
+        KeyBinding::new(secondary!("0"), ViewDiagonal, ws),
+        KeyBinding::new(secondary!("shift-0"), ResetView, ws),
+    ]
 }
 
 fn menus() -> Vec<Menu> {
@@ -255,4 +277,13 @@ fn menus() -> Vec<Menu> {
             MenuItem::action("Show Crash Reports", ShowCrashReports),
         ]),
     ]
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn every_shortcut_parses() {
+        // Panics (like the app did at start) on a keystroke GPUI rejects.
+        assert!(super::key_bindings().len() > 20);
+    }
 }

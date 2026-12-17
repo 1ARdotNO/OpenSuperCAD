@@ -219,7 +219,7 @@ impl Render for SnapshotViewer {
                     .min_h(area.height)
                     .items_center()
                     .justify_center()
-                    .on_scroll_wheel(cx.listener(|this, e: &ScrollWheelEvent, _, cx| {
+                    .on_scroll(cx.listener(|this, e: &ScrollEvent, _, cx| {
                         let m = e.modifiers;
                         if m.control || m.platform {
                             let d = e.delta.pixel_delta(px(16.));
