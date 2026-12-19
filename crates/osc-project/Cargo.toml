@@ -7,6 +7,7 @@ publish = false
 description = "Projects, recent-project list, settings and per-project agent threads for OpenSuperCAD"
 
 [dependencies]
+dunce.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 thiserror.workspace = true

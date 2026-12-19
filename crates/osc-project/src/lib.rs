@@ -87,7 +87,8 @@ pub struct Project {
 impl Project {
     pub fn open(root: impl Into<PathBuf>) -> Result<Self> {
         let root = root.into();
-        let root = root.canonicalize().map_err(io_err(&root))?;
+        // `C:\…`, not `\\?\C:\…`: the root reaches OpenSCAD and agents (#155).
+        let root = dunce::canonicalize(&root).map_err(io_err(&root))?;
         Ok(Self { root })
     }
 
@@ -152,7 +153,7 @@ impl Project {
                 None => break,
             }
         }
-        if let Ok(real) = existing.canonicalize()
+        if let Ok(real) = dunce::canonicalize(existing)
             && !real.starts_with(&self.root)
         {
             return Err(ProjectError::OutsideProject(joined));
@@ -258,6 +259,24 @@ pub(crate) fn now() -> u64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// OpenSCAD can't use `\\?\C:\…` paths as its working directory, so
+    /// every render failed on Windows (#155).
+    #[test]
+    fn project_roots_are_plain_paths() {
+        let dir = tempfile::tempdir().unwrap();
+        let project = Project::open(dir.path()).unwrap();
+        let root = project.root().to_string_lossy();
+        assert!(!root.starts_with(r"\\?\"), "{root}");
+        assert!(project.root().is_absolute());
+        // Paths inside it are checked against the same form.
+        assert!(
+            project
+                .resolve("main.scad")
+                .unwrap()
+                .starts_with(project.root())
+        );
+    }
 
     #[test]
     fn files_settings_and_sandbox() {
