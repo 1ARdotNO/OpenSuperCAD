@@ -1,0 +1,256 @@
+name: Windows usability
+
+# Exercises a Windows build the way a user would: install it, use the CLI
+# and the MCP server, open a project in the app and drive it with keyboard
+# shortcuts, then the portable zip and the uninstaller. Screenshots and logs
+# are uploaded as an artifact. Run it by hand (Actions → Windows usability)
+# against a release, or against a build of the branch to check a fix.
+
+on:
+  workflow_dispatch:
+    inputs:
+      source:
+        description: What to test
+        type: choice
+        options: [release, build]
+        default: release
+      version:
+        description: Release tag to test (default the latest release)
+        required: false
+
+permissions:
+  contents: read
+
+jobs:
+  usability:
+    name: usability (windows-2025)
+    runs-on: windows-2025
+    timeout-minutes: 45
+    defaults:
+      run:
+        shell: pwsh
+    env:
+      GH_TOKEN: ${{ github.token }}
+      TAG: ${{ inputs.version }}
+      SOURCE: ${{ inputs.source || 'release' }}
+      OUT: ${{ github.workspace }}\usability
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+
+      - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
+        if: env.SOURCE == 'build'
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+        if: env.SOURCE == 'build'
+        with:
+          key: windows-usability
+
+      - name: Helpers
+        run: |
+          New-Item -ItemType Directory -Force $env:OUT | Out-Null
+          @'
+          Add-Type -AssemblyName System.Windows.Forms, System.Drawing
+          function Shot([string]$name) {
+            $b = [System.Windows.Forms.Screen]::PrimaryScreen.Bounds
+            $bmp = New-Object System.Drawing.Bitmap $b.Width, $b.Height
+            $g = [System.Drawing.Graphics]::FromImage($bmp)
+            $g.CopyFromScreen($b.Location, [System.Drawing.Point]::Empty, $b.Size)
+            $bmp.Save("$env:OUT\$name.png")
+            $g.Dispose(); $bmp.Dispose()
+          }
+          function Note([string]$line) { Add-Content "$env:OUT\findings.txt" $line; Write-Host $line }
+          function Keys([int]$procId, [string]$keys, [int]$wait = 3) {
+            $sh = New-Object -ComObject WScript.Shell
+            $null = $sh.AppActivate($procId)
+            Start-Sleep -Milliseconds 500
+            [System.Windows.Forms.SendKeys]::SendWait($keys)
+            Start-Sleep -Seconds $wait
+          }
+          '@ | Set-Content "$env:OUT\..\helpers.ps1"
+
+      - name: Build the branch
+        if: env.SOURCE == 'build'
+        run: |
+          cargo build --release --locked -p opensupercad -p osc-mcp
+          "APP=${{ github.workspace }}\target\release" | Out-File -Append $env:GITHUB_ENV
+          "Testing a build of $env:GITHUB_REF_NAME ($env:GITHUB_SHA)" | Tee-Object "$env:OUT\findings.txt"
+
+      - name: Download the release
+        if: env.SOURCE == 'release'
+        run: |
+          $api = if ($env:TAG) { "repos/${{ github.repository }}/releases/tags/$env:TAG" } else { "repos/${{ github.repository }}/releases/latest" }
+          $rel = gh api $api | ConvertFrom-Json
+          "Testing $($rel.tag_name) (immutable: $($rel.immutable))" | Tee-Object "$env:OUT\findings.txt"
+          New-Item -ItemType Directory -Force dl | Out-Null
+          foreach ($a in $rel.assets | Where-Object { $_.name -match 'windows|SHA256SUMS' }) {
+            Invoke-WebRequest $a.browser_download_url -OutFile "dl\$($a.name)"
+          }
+          # Every download must match SHA256SUMS.
+          foreach ($line in Get-Content dl\SHA256SUMS) {
+            $hash, $name = $line -split '\s+', 2
+            if (Test-Path "dl\$name") {
+              $actual = (Get-FileHash "dl\$name" -Algorithm SHA256).Hash.ToLower()
+              if ($actual -ne $hash) { throw "checksum mismatch for $name" }
+              "checksum ok: $name" | Tee-Object -Append "$env:OUT\findings.txt"
+            }
+          }
+
+      - name: Install (silent, current user)
+        if: env.SOURCE == 'release'
+        run: |
+          . "$env:OUT\..\helpers.ps1"
+          $setup = Get-ChildItem dl\*-setup.exe | Select-Object -First 1
+          $t = Measure-Command { Start-Process $setup.FullName -ArgumentList '/VERYSILENT','/SUPPRESSMSGBOXES','/NORESTART','/CURRENTUSER',"/LOG=$env:OUT\install.log" -Wait }
+          Note "install took $([int]$t.TotalSeconds)s"
+          $app = "$env:LOCALAPPDATA\Programs\OpenSuperCAD"
+          if (-not (Test-Path "$app\opensupercad.exe")) { $app = "$env:ProgramFiles\OpenSuperCAD" }
+          Note "installed to: $app"
+          Note (Get-ChildItem $app | Format-Table Name, Length | Out-String)
+          $lnk = Get-ChildItem "$env:APPDATA\Microsoft\Windows\Start Menu\Programs" -Recurse -Filter *OpenSuperCAD*.lnk
+          Note "start menu shortcut: $($lnk.FullName)"
+          $uninst = Get-ChildItem HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall, HKLM:\Software\Microsoft\Windows\CurrentVersion\Uninstall -ErrorAction SilentlyContinue |
+            Get-ItemProperty | Where-Object { $_.DisplayName -like 'OpenSuperCAD*' }
+          Note "Apps & features entry: $($uninst.DisplayName) / icon $($uninst.DisplayIcon)"
+          $onPath = Get-Command opensupercad -ErrorAction SilentlyContinue
+          $userPath = [Environment]::GetEnvironmentVariable('Path', 'User')
+          Note "opensupercad on PATH (this shell): $([bool]$onPath); user PATH contains install dir: $($userPath -like "*$app*")"
+          $assoc = cmd /c assoc .scad 2>&1
+          Note ".scad association: $assoc"
+          "APP=$app" | Out-File -Append $env:GITHUB_ENV
+          exit 0
+
+      - name: CLI
+        run: |
+          . "$env:OUT\..\helpers.ps1"
+          $exe = "$env:APP\opensupercad.exe"
+          function Invoke-Cli([string]$label, [string[]]$cliArgs) {
+            $t = Measure-Command { $o = & $exe @cliArgs 2>&1 | Out-String; $script:code = $LASTEXITCODE; $script:o = $o }
+            "## $label (exit $script:code, $([int]$t.TotalSeconds)s)`n$script:o" | Add-Content "$env:OUT\cli.txt"
+            Note "cli $label -> exit $script:code, $([int]$t.TotalSeconds)s, $($script:o.Trim().Split("`n")[0])"
+          }
+          Invoke-Cli 'version' @('--version')
+          Invoke-Cli 'help' @('--help')
+          Invoke-Cli 'doctor' @('doctor')
+          Invoke-Cli 'openscad status' @('openscad')
+          Invoke-Cli 'openscad install' @('openscad', 'install')
+          Invoke-Cli 'openscad status after install' @('openscad')
+          Invoke-Cli 'node status' @('node')
+          Invoke-Cli 'node install' @('node', 'install')
+          Invoke-Cli 'node status after install' @('node')
+          Invoke-Cli 'doctor after installs' @('doctor')
+          Invoke-Cli 'update check' @('update', '--check')
+          Invoke-Cli 'bad flag' @('--bogus')
+          # Run from cmd.exe without capturing, as a user typing in a terminal
+          # would: does the prompt wait, and does the output show?
+          $t = Measure-Command { cmd /c "`"$exe`" --version > `"$env:OUT\cmd-version.txt`" 2>&1" }
+          Note "cmd.exe redirected --version: returned after $([int]$t.TotalMilliseconds)ms, file then held '$("$(Get-Content "$env:OUT\cmd-version.txt" -Raw)".Trim())'"
+          Start-Sleep -Seconds 3
+          Note "  ...3s later the file holds '$("$(Get-Content "$env:OUT\cmd-version.txt" -Raw)".Trim())'"
+          & $exe --version > "$env:OUT\ps-version.txt"
+          Note "PowerShell '> file' --version: '$("$(Get-Content "$env:OUT\ps-version.txt" -Raw)".Trim())'"
+          # cmd /c with start /wait, the documented way to wait for a GUI program.
+          cmd /c "start `"`" /wait `"$exe`" --version > `"$env:OUT\cmd-version-wait.txt`" 2>&1"
+          Note "cmd.exe start /wait redirected --version: '$("$(Get-Content "$env:OUT\cmd-version-wait.txt" -Raw)".Trim())'"
+          exit 0
+
+      - name: MCP server
+        run: |
+          . "$env:OUT\..\helpers.ps1"
+          $proj = "${{ github.workspace }}\examples\phone-stand"
+          $reqs = @(
+            '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18"}}',
+            '{"jsonrpc":"2.0","id":2,"method":"tools/list"}',
+            '{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"project_info","arguments":{}}}',
+            '{"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"render","arguments":{"path":"main.scad"}}}',
+            '{"jsonrpc":"2.0","id":5,"method":"tools/call","params":{"name":"snapshot","arguments":{"path":"main.scad"}}}'
+          )
+          foreach ($bin in 'opensupercad-mcp.exe') {
+            $t = Measure-Command { $o = $reqs | & "$env:APP\$bin" --project $proj 2>&1 | Out-String; $script:o = $o }
+            $script:o | Set-Content "$env:OUT\mcp-$bin.txt"
+            $lines = $script:o.Trim().Split("`n")
+            Note "mcp ${bin}: $($lines.Count) replies in $([int]$t.TotalSeconds)s; errors: $(($lines | Select-String '"isError":true|"error"').Count)"
+          }
+          # The app's own `mcp` subcommand, which agents are given.
+          $o = $reqs[0..1] | & "$env:APP\opensupercad.exe" mcp --project $proj 2>&1 | Out-String
+          $o | Set-Content "$env:OUT\mcp-app.txt"
+          Note "opensupercad mcp: $($o.Trim().Split("`n").Count) replies; snapshot tool listed: $($o -match '"snapshot"')"
+          exit 0
+
+      - name: App
+        run: |
+          . "$env:OUT\..\helpers.ps1"
+          $proj = "${{ github.workspace }}\examples\phone-stand"
+          $env:OPENSUPERCAD_NO_UPDATE_CHECK = '1'
+          $p = Start-Process "$env:APP\opensupercad.exe" -ArgumentList "`"$proj`"" -PassThru
+          Start-Sleep -Seconds 25
+          Shot '01-start'
+          $alive = -not $p.HasExited
+          Note "app running after 25s: $alive$(if (-not $alive) { ", exit code $($p.ExitCode)" })"
+          if ($alive) {
+            $w = Get-Process -Id $p.Id
+            Note "window title: '$($w.MainWindowTitle)', memory $([int]($w.WorkingSet64/1MB)) MB"
+            Keys $p.Id '{F6}' 15; Shot '02-render-f6'
+            Keys $p.Id '^,' 4; Shot '03-settings'
+            Keys $p.Id '{ESC}' 2
+            Keys $p.Id '^+p' 3; Shot '04-command-palette'
+            Keys $p.Id '{ESC}' 2
+            Keys $p.Id '^p' 3; Shot '05-find-file'
+            Keys $p.Id '{ESC}' 2
+            Keys $p.Id '^4' 4; Shot '06-view-top'
+            Keys $p.Id '^j' 3; Shot '07-toggle-console'
+            Keys $p.Id '^b' 3; Shot '08-toggle-project-panel'
+            Keys $p.Id '^b' 2
+            Keys $p.Id '^?' 3; Shot '09-agent-panel'
+            Keys $p.Id 'make it 2 mm taller' 2; Shot '10-agent-prompt'
+            Keys $p.Id '^{F4}' 2
+            $alive2 = -not (Get-Process -Id $p.Id -ErrorAction SilentlyContinue).HasExited
+            Note "app still running after shortcuts: $alive2"
+            $null = $p.CloseMainWindow()
+            Start-Sleep -Seconds 5
+            Note "closed via window close: $($p.HasExited)"
+            if (-not $p.HasExited) { Stop-Process -Id $p.Id -Force }
+          }
+          $crashes = Get-ChildItem "$env:APPDATA\opensupercad\crashes", "$env:LOCALAPPDATA\opensupercad\crashes" -ErrorAction SilentlyContinue
+          Note "crash reports: $($crashes.Count)"
+          $crashes | ForEach-Object { Copy-Item $_.FullName $env:OUT }
+          exit 0
+
+      - name: Portable zip
+        if: env.SOURCE == 'release'
+        run: |
+          . "$env:OUT\..\helpers.ps1"
+          $zip = Get-ChildItem dl\*.zip | Select-Object -First 1
+          Expand-Archive $zip.FullName portable -Force
+          $exe = Get-ChildItem portable -Recurse -Filter opensupercad.exe | Select-Object -First 1
+          Note "zip contents: $((Get-ChildItem $exe.DirectoryName).Name -join ', ')"
+          Note "portable --version: $((& $exe.FullName --version 2>&1 | Out-String).Trim())"
+          $p = Start-Process $exe.FullName -PassThru
+          Start-Sleep -Seconds 20
+          Shot '11-portable-start'
+          Note "portable app running after 20s (no project): $(-not $p.HasExited)"
+          if (-not $p.HasExited) { Stop-Process -Id $p.Id -Force }
+          exit 0
+
+      - name: Uninstall
+        if: env.SOURCE == 'release'
+        run: |
+          . "$env:OUT\..\helpers.ps1"
+          Start-Process "$env:APP\unins000.exe" -ArgumentList '/VERYSILENT','/SUPPRESSMSGBOXES','/NORESTART' -Wait
+          Start-Sleep -Seconds 3
+          Note "install dir left after uninstall: $(Test-Path $env:APP) $(if (Test-Path $env:APP) { (Get-ChildItem $env:APP -Recurse).FullName -join ', ' })"
+          $lnk = Get-ChildItem "$env:APPDATA\Microsoft\Windows\Start Menu\Programs" -Recurse -Filter *OpenSuperCAD*.lnk
+          Note "start menu shortcut left: $([bool]$lnk)"
+          $data = Get-ChildItem "$env:APPDATA\opensupercad", "$env:LOCALAPPDATA\opensupercad" -Directory -ErrorAction SilentlyContinue
+          Note "app data left (downloaded OpenSCAD/Node, settings): $(($data | ForEach-Object { "$($_.FullName) $([int]((Get-ChildItem $_.FullName -Recurse -File | Measure-Object Length -Sum).Sum/1MB)) MB" }) -join '; ')"
+          exit 0
+
+      - name: Findings
+        if: always()
+        run: Get-Content "$env:OUT\findings.txt" -ErrorAction SilentlyContinue
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        if: always()
+        with:
+          name: windows-usability
+          path: usability

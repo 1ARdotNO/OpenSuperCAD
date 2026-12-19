@@ -422,7 +422,7 @@ impl Engine {
         let req = if special.is_empty() {
             req
         } else {
-            let file = req.file.canonicalize().unwrap_or_else(|_| req.file.clone());
+            let file = dunce::canonicalize(&req.file).unwrap_or_else(|_| req.file.clone());
             let mut source = String::new();
             for (name, value) in &special {
                 source.push_str(&format!("{name} = {};\n", value.to_scad()));

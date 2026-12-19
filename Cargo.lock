@@ -4950,6 +4950,7 @@ version = "0.1.0"
 dependencies = [
  "agent-client-protocol-schema",
  "async-channel",
+ "dunce",
  "serde",
  "serde_json",
  "tempfile",
@@ -4961,6 +4962,7 @@ name = "osc-engine"
 version = "0.1.0"
 dependencies = [
  "dirs 7.0.0",
+ "dunce",
  "osc-syntax",
  "png",
  "quick-xml 0.42.0",
@@ -5001,6 +5003,7 @@ name = "osc-project"
 version = "0.1.0"
 dependencies = [
  "dirs 7.0.0",
+ "dunce",
  "serde",
  "serde_json",
  "tempfile",

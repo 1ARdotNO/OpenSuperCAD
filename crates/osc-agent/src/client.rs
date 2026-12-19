@@ -645,12 +645,12 @@ fn sandboxed(root: &Path, path: &Path) -> Result<PathBuf, (i64, String)> {
             c => normal.push(c),
         }
     }
-    let root = root.canonicalize().unwrap_or_else(|_| root.to_path_buf());
+    let root = dunce::canonicalize(root).unwrap_or_else(|_| root.to_path_buf());
     let mut existing = normal.as_path();
     while !existing.exists() {
         existing = existing.parent().ok_or_else(deny)?;
     }
-    let real = existing.canonicalize().map_err(|_| deny())?;
+    let real = dunce::canonicalize(existing).map_err(|_| deny())?;
     if !real.starts_with(&root) {
         return Err(deny());
     }
