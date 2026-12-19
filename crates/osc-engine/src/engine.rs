@@ -781,10 +781,24 @@ mod tests {
     /// A stand-in for OpenSCAD that runs `script` (unix only).
     #[cfg(unix)]
     fn fake_openscad(dir: &Path, script: &str) -> Engine {
-        use std::os::unix::fs::PermissionsExt;
+        use std::io::Write;
         let bin = dir.join("openscad");
-        std::fs::write(&bin, format!("#!/bin/sh\n{script}\n")).unwrap();
-        std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o755)).unwrap();
+        // Written by a child process, not this one: if another test thread
+        // forked while this process held the file open for writing, running
+        // it would fail with ETXTBSY ("Text file busy").
+        let mut writer = std::process::Command::new("sh")
+            .args(["-c", r#"cat > "$1" && chmod 755 "$1""#, "sh"])
+            .arg(&bin)
+            .stdin(std::process::Stdio::piped())
+            .spawn()
+            .unwrap();
+        writer
+            .stdin
+            .take()
+            .unwrap()
+            .write_all(format!("#!/bin/sh\n{script}\n").as_bytes())
+            .unwrap();
+        assert!(writer.wait().unwrap().success());
         Engine::new(bin)
     }
 

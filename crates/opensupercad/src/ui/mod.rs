@@ -118,11 +118,18 @@ pub fn run(path: Option<PathBuf>) -> anyhow::Result<()> {
                 ..TitleBar::window_options()
             };
             let path = path.clone();
-            gpui_kit::open_window(options, cx, move |window, cx| {
+            let opened = gpui_kit::open_window(options, cx, move |window, cx| {
                 let menu_bar = AppMenuBar::new(cx);
                 cx.new(|cx| Workspace::new(path, menu_bar, window, cx))
+            });
+            // Windows open asynchronously; without one there's nothing to show.
+            cx.spawn(async move |cx| {
+                if let Err(e) = opened.await {
+                    eprintln!("OpenSuperCAD could not open its window: {e:#}");
+                    cx.update(|cx| cx.quit());
+                }
             })
-            .expect("failed to open the main window");
+            .detach();
             cx.activate(true);
         });
     Ok(())
