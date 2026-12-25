@@ -162,7 +162,7 @@ impl AgentClient {
             .resolve()
             .map(|p| p.into_os_string())
             .unwrap_or_else(|| spec.command.clone().into());
-        let mut child = Command::new(program)
+        let mut child = crate::no_console_window(&mut Command::new(program))
             .args(&spec.args)
             // So `npx` finds `node` when the app was not started from a shell.
             .env("PATH", crate::path::search_path_var())

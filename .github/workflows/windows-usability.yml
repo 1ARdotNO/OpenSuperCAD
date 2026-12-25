@@ -182,8 +182,55 @@ jobs:
           . "$env:OUT\..\helpers.ps1"
           $proj = "${{ github.workspace }}\examples\phone-stand"
           $env:OPENSUPERCAD_NO_UPDATE_CHECK = '1'
-          $p = Start-Process "$env:APP\opensupercad.exe" -ArgumentList "`"$proj`"" -PassThru
+          # Console windows the app's child processes open (#172): visible
+          # top-level windows of the console classes, sampled every 50 ms
+          # while the app renders and starts an agent.
+          $watch = Start-Job {
+            Add-Type @'
+          using System; using System.Text; using System.Collections.Generic;
+          using System.Runtime.InteropServices;
+          public static class Wins {
+            delegate bool EnumProc(IntPtr h, IntPtr l);
+            [DllImport("user32.dll")] static extern bool EnumWindows(EnumProc f, IntPtr l);
+            [DllImport("user32.dll")] static extern bool IsWindowVisible(IntPtr h);
+            [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern int GetClassName(IntPtr h, StringBuilder s, int n);
+            [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern int GetWindowText(IntPtr h, StringBuilder s, int n);
+            public static List<string> Consoles() {
+              var found = new List<string>();
+              EnumWindows((h, l) => {
+                if (!IsWindowVisible(h)) return true;
+                var c = new StringBuilder(256); GetClassName(h, c, 256);
+                var k = c.ToString();
+                if (k == "ConsoleWindowClass" || k == "CASCADIA_HOSTING_WINDOW_CLASS") {
+                  var t = new StringBuilder(512); GetWindowText(h, t, 512);
+                  found.Add(h.ToString() + " " + k + " '" + t.ToString() + "'");
+                }
+                return true;
+              }, IntPtr.Zero);
+              return found;
+            }
+          }
+          '@
+            $baseline = [Wins]::Consoles()
+            $seen = @{}
+            $end = (Get-Date).AddSeconds(170)
+            while ((Get-Date) -lt $end) {
+              foreach ($w in [Wins]::Consoles()) { if ($baseline -notcontains $w) { $seen[$w] = 1 } }
+              Start-Sleep -Milliseconds 50
+            }
+            $seen.Keys
+          }
+          Start-Sleep -Seconds 3
+          # Start it the way users do (Start menu / Explorer), not as a child
+          # of this console: a console parent would be inherited by the app's
+          # own children and hide the popups this run looks for (#172).
+          $lnk = "$env:RUNNER_TEMP\OpenSuperCAD.lnk"
+          $sc = (New-Object -ComObject WScript.Shell).CreateShortcut($lnk)
+          $sc.TargetPath = "$env:APP\opensupercad.exe"; $sc.Arguments = "`"$proj`""; $sc.Save()
+          Start-Process explorer.exe -ArgumentList "`"$lnk`""
           Start-Sleep -Seconds 25
+          $p = Get-Process opensupercad -ErrorAction SilentlyContinue | Select-Object -First 1
+          if (-not $p) { Note 'app did not start from Explorer'; exit 1 }
           Shot '01-start'
           $alive = -not $p.HasExited
           Note "app running after 25s: $alive$(if (-not $alive) { ", exit code $($p.ExitCode)" })"
@@ -201,11 +248,28 @@ jobs:
             Keys $p.Id '^j' 3; Shot '07-toggle-console'
             Keys $p.Id '^b' 3; Shot '08-toggle-project-panel'
             Keys $p.Id '^b' 2
+            # Re-render a few times: each render starts OpenSCAD.
+            1..4 | ForEach-Object { Keys $p.Id '{F6}' 3 }
+            # Close and reopen the agent panel, then send a message, which
+            # starts the agent (npx, node and the Claude adapter).
+            Keys $p.Id '^?' 2
             Keys $p.Id '^?' 3; Shot '09-agent-panel'
-            Keys $p.Id 'make it 2 mm taller' 2; Shot '10-agent-prompt'
+            # Click into the agent's prompt box (bottom right) before typing.
+            Add-Type -Namespace Mouse -Name Native -MemberDefinition @'
+          [DllImport("user32.dll")] public static extern bool SetCursorPos(int x, int y);
+          [DllImport("user32.dll")] public static extern void mouse_event(uint f, uint x, uint y, uint d, UIntPtr e);
+          '@
+            $b = [System.Windows.Forms.Screen]::PrimaryScreen.Bounds
+            [Mouse.Native]::SetCursorPos($b.Width - 180, $b.Height - 140) | Out-Null
+            [Mouse.Native]::mouse_event(0x2, 0, 0, 0, [UIntPtr]::Zero); [Mouse.Native]::mouse_event(0x4, 0, 0, 0, [UIntPtr]::Zero)
+            Start-Sleep -Seconds 1
+            [System.Windows.Forms.SendKeys]::SendWait('make it 2 mm taller{ENTER}')
+            Start-Sleep -Seconds 30; Shot '10-agent-started'
             Keys $p.Id '^{F4}' 2
             $alive2 = -not (Get-Process -Id $p.Id -ErrorAction SilentlyContinue).HasExited
             Note "app still running after shortcuts: $alive2"
+            $popups = @(Receive-Job $watch -Wait -AutoRemoveJob -ErrorAction SilentlyContinue | Where-Object { $_ })
+            Note "console windows opened while working: $($popups.Count)$(if ($popups) { ' -> ' + ($popups -join '; ') })"
             $null = $p.CloseMainWindow()
             Start-Sleep -Seconds 5
             Note "closed via window close: $($p.HasExited)"

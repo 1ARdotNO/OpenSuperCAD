@@ -482,6 +482,7 @@ impl Client {
     /// HTTPS, redirects included.
     fn curl_command(&self, url: &str, out: Option<&Path>) -> Command {
         let mut cmd = Command::new(&self.curl);
+        no_console_window(&mut cmd);
         cmd.args([
             "--fail",
             "--silent",
@@ -581,6 +582,20 @@ fn tempfile_dir(dir: &Path) -> Result<PathBuf> {
     let _ = std::fs::remove_dir_all(&path);
     std::fs::create_dir_all(&path)?;
     Ok(path)
+}
+
+/// Start `cmd` without a console window on Windows. OpenSuperCAD is a GUI
+/// program there, so every console tool it starts (npx and the agent behind
+/// it, OpenSCAD, git, curl) would otherwise get a window of its own that
+/// flashes up on each call (#172). Grandchildren inherit the hidden console.
+pub(crate) fn no_console_window(cmd: &mut std::process::Command) -> &mut std::process::Command {
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        cmd.creation_flags(CREATE_NO_WINDOW);
+    }
+    cmd
 }
 
 #[cfg(test)]

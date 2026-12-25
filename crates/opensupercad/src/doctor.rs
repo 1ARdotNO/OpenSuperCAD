@@ -44,7 +44,14 @@ pub fn run() -> anyhow::Result<()> {
         }
     }
 
-    match std::process::Command::new("git").arg("--version").output() {
+    let mut git = std::process::Command::new("git");
+    #[cfg(windows)]
+    {
+        // No console window flashing up from the GUI program (#172).
+        use std::os::windows::process::CommandExt;
+        git.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
+    }
+    match git.arg("--version").output() {
         Ok(out) if out.status.success() => {
             println!(
                 "✓ git        {}",
