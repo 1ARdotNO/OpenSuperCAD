@@ -50,3 +50,17 @@ pub fn first_turn_prompt(
 pub fn text_block(text: impl Into<String>) -> acp::v1::ContentBlock {
     acp::v1::ContentBlock::Text(acp::v1::TextContent::new(text.into()))
 }
+
+/// Start `cmd` without a console window on Windows. OpenSuperCAD is a GUI
+/// program there, so every console tool it starts (npx and the agent behind
+/// it, OpenSCAD, git, curl) would otherwise get a window of its own that
+/// flashes up on each call (#172). Grandchildren inherit the hidden console.
+pub(crate) fn no_console_window(cmd: &mut std::process::Command) -> &mut std::process::Command {
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        cmd.creation_flags(CREATE_NO_WINDOW);
+    }
+    cmd
+}

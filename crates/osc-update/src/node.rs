@@ -147,7 +147,7 @@ pub fn install(
             Kind::Zip => unpack_zip_into(&download, &root)?,
         }
         let node = node_in(&bin_dir(&root));
-        let out = Command::new(&node)
+        let out = crate::no_console_window(&mut Command::new(&node))
             .arg("--version")
             .output()
             .map_err(|e| UpdateError::Unpack(format!("the downloaded Node.js doesn't run: {e}")))?;

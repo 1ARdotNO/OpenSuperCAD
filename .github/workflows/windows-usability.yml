@@ -182,6 +182,22 @@ jobs:
           . "$env:OUT\..\helpers.ps1"
           $proj = "${{ github.workspace }}\examples\phone-stand"
           $env:OPENSUPERCAD_NO_UPDATE_CHECK = '1'
+          # Console windows the app's child processes open (#172): sampled
+          # every 100 ms while the app renders and starts an agent.
+          $before = @(Get-Process | Where-Object MainWindowHandle -ne 0 | ForEach-Object Id)
+          $watch = Start-Job -ArgumentList (,$before) {
+            param($before)
+            $seen = @{}
+            $end = (Get-Date).AddSeconds(170)
+            while ((Get-Date) -lt $end) {
+              Get-Process | Where-Object {
+                $_.MainWindowHandle -ne 0 -and $before -notcontains $_.Id -and
+                $_.ProcessName -match '^(conhost|cmd|node|npx|openscad|git|curl|claude|OpenConsole|WindowsTerminal)$'
+              } | ForEach-Object { $seen["$($_.ProcessName) ($($_.Id))"] = $_.MainWindowTitle }
+              Start-Sleep -Milliseconds 100
+            }
+            $seen.GetEnumerator() | ForEach-Object { "$($_.Key): '$($_.Value)'" }
+          }
           $p = Start-Process "$env:APP\opensupercad.exe" -ArgumentList "`"$proj`"" -PassThru
           Start-Sleep -Seconds 25
           Shot '01-start'
@@ -201,11 +217,18 @@ jobs:
             Keys $p.Id '^j' 3; Shot '07-toggle-console'
             Keys $p.Id '^b' 3; Shot '08-toggle-project-panel'
             Keys $p.Id '^b' 2
+            # Re-render a few times: each render starts OpenSCAD.
+            1..4 | ForEach-Object { Keys $p.Id '{F6}' 3 }
+            # Close and reopen the agent panel, then send a message, which
+            # starts the agent (npx, node and the Claude adapter).
+            Keys $p.Id '^?' 2
             Keys $p.Id '^?' 3; Shot '09-agent-panel'
-            Keys $p.Id 'make it 2 mm taller' 2; Shot '10-agent-prompt'
+            Keys $p.Id 'make it 2 mm taller{ENTER}' 25; Shot '10-agent-started'
             Keys $p.Id '^{F4}' 2
             $alive2 = -not (Get-Process -Id $p.Id -ErrorAction SilentlyContinue).HasExited
             Note "app still running after shortcuts: $alive2"
+            $popups = @(Receive-Job $watch -Wait -AutoRemoveJob -ErrorAction SilentlyContinue | Where-Object { $_ })
+            Note "console windows opened while working: $($popups.Count)$(if ($popups) { ' -> ' + ($popups -join '; ') })"
             $null = $p.CloseMainWindow()
             Start-Sleep -Seconds 5
             Note "closed via window close: $($p.HasExited)"

@@ -380,14 +380,16 @@ impl Engine {
     }
 
     fn command(&self, wrapper: &[String]) -> Command {
-        match wrapper.split_first() {
+        let mut c = match wrapper.split_first() {
             Some((program, args)) => {
                 let mut c = Command::new(program);
                 c.args(args).arg(&self.binary);
                 c
             }
             None => Command::new(&self.binary),
-        }
+        };
+        crate::no_console_window(&mut c);
+        c
     }
 
     /// The full argument list for an invocation (exposed for testing/logging).
