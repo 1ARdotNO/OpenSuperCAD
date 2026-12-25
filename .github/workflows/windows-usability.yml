@@ -221,8 +221,16 @@ jobs:
             $seen.Keys
           }
           Start-Sleep -Seconds 3
-          $p = Start-Process "$env:APP\opensupercad.exe" -ArgumentList "`"$proj`"" -PassThru
+          # Start it the way users do (Start menu / Explorer), not as a child
+          # of this console: a console parent would be inherited by the app's
+          # own children and hide the popups this run looks for (#172).
+          $lnk = "$env:RUNNER_TEMP\OpenSuperCAD.lnk"
+          $sc = (New-Object -ComObject WScript.Shell).CreateShortcut($lnk)
+          $sc.TargetPath = "$env:APP\opensupercad.exe"; $sc.Arguments = "`"$proj`""; $sc.Save()
+          Start-Process explorer.exe -ArgumentList "`"$lnk`""
           Start-Sleep -Seconds 25
+          $p = Get-Process opensupercad -ErrorAction SilentlyContinue | Select-Object -First 1
+          if (-not $p) { Note 'app did not start from Explorer'; exit 1 }
           Shot '01-start'
           $alive = -not $p.HasExited
           Note "app running after 25s: $alive$(if (-not $alive) { ", exit code $($p.ExitCode)" })"
