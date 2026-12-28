@@ -23,8 +23,11 @@ One window per project, with docks around a central editor.
   preview and the customizer stay on the main file, so you see the change
   in context. OpenSCAD errors and warnings are underlined in the editor and
   listed in the console. Click a console entry to jump to its line.
-- **Preview**: the rendered model. Drag to orbit, Shift-drag to pan, scroll
-  to zoom. The buttons switch between OpenSCAD's view presets and toggle
+- **Preview**: the rendered model. Drag with the left button to orbit. Pan
+  with Shift and the left button, or drag with the middle or right button.
+  Scroll to zoom. The toolbar highlights the current view preset and enabled
+  overlays. The grid uses one-pixel lines at the preview resolution.
+  The buttons switch between OpenSCAD's view presets and toggle
   edge outlines, axes (X red, Y green, Z blue) and the build-plate grid.
   With OpenSCAD 2024 or newer the interactive view shows `color()` (the
   model is exported as 3MF); with older releases it is single-coloured.
