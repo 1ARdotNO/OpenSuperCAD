@@ -353,6 +353,12 @@ fn draw_line(
     mode: LineDepth,
     bias: f32,
 ) {
+    // Snap grid endpoints so the dominant axis advances by exactly one pixel.
+    let snap = |[x, y, z]: [f32; 3]| [x.round(), y.round(), z];
+    let (a, b, size) = match mode {
+        LineDepth::Behind => (snap(a), snap(b), 1),
+        LineDepth::OnSurface => (a, b, (w.max(h) / 400).max(2) as i32),
+    };
     let (dx, dy) = (b[0] - a[0], b[1] - a[1]);
     let steps = dx
         .abs()
@@ -362,8 +368,11 @@ fn draw_line(
     for i in 0..=steps {
         let t = i as f32 / steps as f32;
         let (x, y, z) = (a[0] + dx * t, a[1] + dy * t, a[2] + (b[2] - a[2]) * t);
-        // Brush grows with the frame so lines survive downscaling.
-        let size = (w.max(h) / 400).max(2) as i32;
+        let [x, y, _] = if mode == LineDepth::Behind {
+            snap([x, y, z])
+        } else {
+            [x, y, z]
+        };
         for (ox, oy) in (0..size).flat_map(|i| (0..size).map(move |j| (i as f32, j as f32))) {
             let (px, py) = (x + ox - (size / 2) as f32, y + oy - (size / 2) as f32);
             if px < 0.0 || py < 0.0 || px >= w as f32 || py >= h as f32 {
@@ -430,6 +439,27 @@ mod tests {
             .iter()
             .filter(|p| **p != bg)
             .count()
+    }
+
+    #[test]
+    fn grid_is_one_pixel_wide_even_at_high_resolution() {
+        let w = 1600;
+        let mut pixels = vec![0; w * 32 * 4];
+        let depth = vec![f32::INFINITY; w * 32];
+        draw_line(
+            &mut pixels,
+            &depth,
+            w as u32,
+            32,
+            [0., 4., 0.],
+            [1599., 25., 0.],
+            [255; 3],
+            LineDepth::Behind,
+            0.,
+        );
+        for x in 0..w {
+            assert_eq!((0..32).filter(|y| pixels[(y * w + x) * 4] != 0).count(), 1);
+        }
     }
 
     #[test]

@@ -4,9 +4,10 @@
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use gpui_kit::component::button::{Button, ButtonVariants};
+use gpui_kit::base::ElementExt;
+use gpui_kit::component::button::{Button, ButtonCustomVariant, ButtonVariants};
 use gpui_kit::component::spinner::Spinner;
-use gpui_kit::component::{ActiveTheme, IconName, Selectable, Sizable, h_flex, v_flex};
+use gpui_kit::component::{ActiveTheme, IconName, Sizable, h_flex, v_flex};
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 use osc_engine::mesh::Mesh;
@@ -45,8 +46,9 @@ pub struct Preview {
     frame: Option<Arc<RenderImage>>,
     /// OpenSCAD's own preview image; shown until the user orbits.
     openscad_image: Option<Arc<Image>>,
-    drag_from: Option<Point<Pixels>>,
+    drag_from: Option<(MouseButton, Point<Pixels>)>,
     busy: usize,
+    raster_size: (u32, u32),
     raster_gen: u64,
     /// A raster is running; requests meanwhile only set `raster_dirty`.
     raster_busy: bool,
@@ -103,6 +105,29 @@ impl Animation {
     }
 }
 
+// Keep the same framing as the OpenSCAD image, at the display's pixel density.
+fn raster_size(width: f32, height: f32, scale: f32) -> (u32, u32) {
+    let factor = (width / FRAME.0 as f32).min(height / FRAME.1 as f32) * scale;
+    let dimension = |n: u32| {
+        (n as f32 * factor.min(4096. / FRAME.0 as f32))
+            .round()
+            .max(1.) as u32
+    };
+    (dimension(FRAME.0), dimension(FRAME.1))
+}
+
+fn toolbar_button(id: &'static str, active: bool, cx: &App) -> Button {
+    let theme = cx.theme();
+    let accent = theme.primary;
+    let style = ButtonCustomVariant::new(cx)
+        .color(if active { accent } else { theme.border })
+        .foreground(if active { accent } else { theme.foreground })
+        .hover(accent.opacity(if active { 0.34 } else { 0.15 }))
+        .hover_foreground(theme.foreground)
+        .active(accent.opacity(0.42));
+    Button::new(id).custom(style).rounded(px(5.)).xsmall()
+}
+
 impl Preview {
     pub fn new(engine: Option<Arc<Engine>>) -> Self {
         Self {
@@ -120,6 +145,7 @@ impl Preview {
             openscad_image: None,
             drag_from: None,
             busy: 0,
+            raster_size: FRAME,
             raster_gen: 0,
             raster_busy: false,
             raster_dirty: false,
@@ -497,11 +523,13 @@ impl Preview {
         let background = theme_background(cx);
         self.raster_bg = Some(background);
         let opts = RasterOptions {
-            width: FRAME.0,
-            height: FRAME.1,
+            width: self.raster_size.0,
+            height: self.raster_size.1,
             rotation: self.rotation,
             zoom: self.zoom,
-            pan: self.pan,
+            pan: self
+                .pan
+                .map(|v| v * self.raster_size.0 as f32 / FRAME.0 as f32),
             background,
             color: [0xf9, 0xd7, 0x5c],
             bounds: self.anim.as_ref().and_then(Animation::bounds),
@@ -544,16 +572,17 @@ impl Preview {
     }
 
     fn on_drag(&mut self, e: &MouseMoveEvent, cx: &mut Context<Self>) {
-        if e.pressed_button != Some(MouseButton::Left) {
+        let Some((button, prev)) = self.drag_from else {
+            return;
+        };
+        if e.pressed_button != Some(button) {
             self.drag_from = None;
             return;
         }
-        let Some(prev) = self.drag_from.replace(e.position) else {
-            return;
-        };
+        self.drag_from = Some((button, e.position));
         let dx = f32::from(e.position.x - prev.x);
         let dy = f32::from(e.position.y - prev.y);
-        if e.modifiers.shift {
+        if button != MouseButton::Left || e.modifiers.shift {
             // Pan in frame pixels (the frame is scaled to fit the element).
             self.pan[0] += dx * 1.5;
             self.pan[1] += dy * 1.5;
@@ -573,11 +602,9 @@ impl Preview {
         field: fn(&mut Self) -> &mut bool,
         cx: &mut Context<Self>,
     ) -> Button {
-        Button::new(id)
+        toolbar_button(id, on, cx)
             .label(label)
-            .ghost()
-            .xsmall()
-            .selected(on)
+            .toggled(on)
             .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
                 let flag = field(this);
                 *flag = !*flag;
@@ -592,10 +619,10 @@ impl Preview {
         view: View,
         cx: &mut Context<Self>,
     ) -> Button {
-        Button::new(id)
+        let active = self.rotation == view.rotation().map(|angle| angle as f32);
+        toolbar_button(id, active, cx)
             .label(label)
-            .ghost()
-            .xsmall()
+            .aria_selected(active)
             .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| this.set_view(view, cx)))
     }
 }
@@ -642,9 +669,9 @@ impl Render for Preview {
         // narrow window.
         let toolbar = h_flex()
             .flex_wrap()
-            .gap_0p5()
+            .gap_1()
             .px_2()
-            .py_1()
+            .py_1p5()
             .border_b_1()
             .border_color(theme.border)
             .bg(theme.tab_bar)
@@ -655,7 +682,7 @@ impl Render for Preview {
             .child(self.view_button("v-back", "Back", View::Back, cx))
             .child(self.view_button("v-left", "Left", View::Left, cx))
             .child(self.view_button("v-right", "Right", View::Right, cx))
-            .child(div().w(px(8.)))
+            .child(div().mx_1().w(px(1.)).h(px(14.)).bg(theme.border))
             .child(self.toggle(
                 "t-edges",
                 "Edges",
@@ -666,42 +693,54 @@ impl Render for Preview {
             .child(self.toggle("t-axes", "Axes", self.show_axes, |p| &mut p.show_axes, cx))
             .child(self.toggle("t-grid", "Grid", self.show_grid, |p| &mut p.show_grid, cx))
             .child(
-                Button::new("t-anim")
+                toolbar_button("t-anim", self.anim.is_some(), cx)
                     .label("Animate")
-                    .ghost()
-                    .xsmall()
-                    .selected(self.anim.is_some())
+                    .toggled(self.anim.is_some())
                     .tooltip("Render $t frames (OpenSCAD animation)")
                     .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.toggle_animation(cx))),
             )
             .child(div().flex_1())
             .when(self.busy > 0, |el| el.child(Spinner::new().small()))
             .child(
-                Button::new("v-reset")
+                toolbar_button("v-reset", false, cx)
                     .icon(IconName::RefreshCw)
-                    .ghost()
-                    .xsmall()
                     .tooltip("Reset view")
                     .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.reset_view(cx))),
             );
 
         let anim_bar = self.render_animation_bar(cx);
+        let previous_size = self.raster_size;
+        let preview = cx.weak_entity();
         let viewport = div()
             .id("viewport")
+            .relative()
+            .on_prepaint(move |bounds, window, cx| {
+                let size = raster_size(bounds.size.width.into(), bounds.size.height.into(), window.scale_factor());
+                if size != previous_size {
+                    window.defer(cx, move |_, cx| {
+                        let _ = preview.update(cx, |this, cx| {
+                            this.raster_size = size;
+                            this.rasterize(cx);
+                        });
+                    });
+                }
+            })
             .flex_1()
             .size_full()
             .overflow_hidden()
             .bg(theme.background)
             .cursor_grab()
-            .on_mouse_down(
-                MouseButton::Left,
-                cx.listener(|this, e: &MouseDownEvent, _, _| this.drag_from = Some(e.position)),
-            )
+            .on_any_mouse_down(cx.listener(|this, e: &MouseDownEvent, _, _| {
+                if matches!(e.button, MouseButton::Left | MouseButton::Right | MouseButton::Middle) {
+                    this.drag_from = Some((e.button, e.position));
+                }
+            }))
             .on_mouse_move(cx.listener(|this, e: &MouseMoveEvent, _, cx| this.on_drag(e, cx)))
-            .on_mouse_up(
-                MouseButton::Left,
-                cx.listener(|this, _: &MouseUpEvent, _, _| this.drag_from = None),
-            )
+            .capture_any_mouse_up(cx.listener(|this, e: &MouseUpEvent, _, _| {
+                if this.drag_from.is_some_and(|(button, _)| button == e.button) {
+                    this.drag_from = None;
+                }
+            }))
             .on_scroll(cx.listener(|this, e: &ScrollEvent, _, cx| {
                 let d = e.delta.pixel_delta(px(16.));
                 this.zoom = (this.zoom * (1.0 - f32::from(d.y) * 0.002)).clamp(0.05, 50.0);
@@ -770,7 +809,13 @@ fn theme_background(cx: &App) -> [u8; 4] {
 
 #[cfg(test)]
 mod tests {
-    use super::render_image;
+    use super::{raster_size, render_image};
+
+    #[test]
+    fn raster_matches_the_fitted_image_in_device_pixels() {
+        assert_eq!(raster_size(520., 500., 1.), (520, 390));
+        assert_eq!(raster_size(800., 300., 2.), (800, 600));
+    }
 
     #[test]
     fn frames_go_to_the_gpu_as_bgra() {
