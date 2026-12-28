@@ -20,24 +20,97 @@ pub struct RecentProject {
     pub last_thread: Option<String>,
 }
 
-/// Settings that apply to the whole application rather than one project.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-pub struct AppSettings {
-    /// Look for a new release on start-up (at most once a day).
-    #[serde(default = "yes")]
-    pub check_for_updates: bool,
-    /// Unix time of the last automatic update check.
-    #[serde(default)]
-    pub last_update_check: u64,
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum LeftTab {
+    Files,
+    Outline,
+    Git,
 }
 
-fn yes() -> bool {
-    true
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum RightTab {
+    Customizer,
+    Console,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub struct WindowPlacement {
+    pub origin: [f32; 2],
+    pub size: [f32; 2],
+    pub maximized: bool,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub struct CameraPosition {
+    pub rotation: [f32; 3],
+    pub zoom: f32,
+    pub pan: [f32; 2],
+}
+
+/// Preferred divider positions in logical pixels, measured from the panel edges.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct PanelSizes {
+    pub project_width: f32,
+    pub agent_width: f32,
+    pub preview_width: f32,
+    pub console_height: f32,
+}
+
+impl Default for PanelSizes {
+    fn default() -> Self {
+        Self {
+            project_width: 240.,
+            agent_width: 400.,
+            preview_width: 520.,
+            console_height: 300.,
+        }
+    }
+}
+
+/// Settings that apply to the whole application rather than one project.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct AppSettings {
+    pub panels: PanelSizes,
+    pub window: Option<WindowPlacement>,
+    pub camera: Option<CameraPosition>,
+    pub editor_font_size: Option<f32>,
+    pub invert_wheel_zoom: bool,
+    pub dark_theme: bool,
+    pub show_edges: bool,
+    pub show_axes: bool,
+    pub show_grid: bool,
+    pub show_left: bool,
+    pub show_console: bool,
+    pub show_agent: bool,
+    pub left_tab: LeftTab,
+    pub right_tab: RightTab,
+    /// Look for a new release on start-up (at most once a day).
+    pub check_for_updates: bool,
+    /// Unix time of the last automatic update check.
+    pub last_update_check: u64,
 }
 
 impl Default for AppSettings {
     fn default() -> Self {
         Self {
+            panels: PanelSizes::default(),
+            window: None,
+            camera: None,
+            editor_font_size: None,
+            invert_wheel_zoom: false,
+            dark_theme: true,
+            show_edges: true,
+            show_axes: true,
+            show_grid: true,
+            show_left: true,
+            show_console: true,
+            show_agent: true,
+            left_tab: LeftTab::Files,
+            right_tab: RightTab::Customizer,
             check_for_updates: true,
             last_update_check: 0,
         }
@@ -272,14 +345,58 @@ mod tests {
         let store = Store::at(data.path());
         assert!(store.app_settings().check_for_updates);
         let settings = AppSettings {
+            panels: PanelSizes {
+                project_width: 218.,
+                agent_width: 355.,
+                preview_width: 602.,
+                console_height: 247.,
+            },
+            window: Some(WindowPlacement {
+                origin: [-1200., 40.],
+                size: [1150., 720.],
+                maximized: true,
+            }),
+            camera: Some(CameraPosition {
+                rotation: [71.5, 0., -33.],
+                zoom: 2.25,
+                pan: [-45., 20.],
+            }),
+            editor_font_size: Some(19.),
+            invert_wheel_zoom: true,
+            dark_theme: false,
+            show_edges: false,
+            show_axes: false,
+            show_grid: false,
+            show_left: false,
+            show_console: false,
+            show_agent: false,
+            left_tab: LeftTab::Git,
+            right_tab: RightTab::Console,
             check_for_updates: false,
             last_update_check: 42,
         };
         store.save_app_settings(&settings).unwrap();
         assert_eq!(store.app_settings(), settings);
-        // Older files without the field keep the default (on).
+        // Existing installs retain their update preferences and original appearance.
+        std::fs::write(
+            data.path().join("app-settings.json"),
+            r#"{"check_for_updates":false,"last_update_check":42}"#,
+        )
+        .unwrap();
+        let old = store.app_settings();
+        assert_eq!(old.panels, PanelSizes::default());
+        assert_eq!(old.window, None);
+        assert_eq!(old.camera, None);
+        assert!(!old.check_for_updates);
+        assert_eq!(old.last_update_check, 42);
+        assert!(old.show_left && old.show_console && old.show_agent);
+        assert_eq!(old.left_tab, LeftTab::Files);
+        assert_eq!(old.right_tab, RightTab::Customizer);
+        assert_eq!(old.editor_font_size, None);
+        assert!(!old.invert_wheel_zoom);
+        assert!(old.dark_theme && old.show_edges && old.show_axes && old.show_grid);
         std::fs::write(data.path().join("app-settings.json"), "{}").unwrap();
-        assert!(store.app_settings().check_for_updates);
+        assert_eq!(store.app_settings(), AppSettings::default());
     }
 
     #[test]

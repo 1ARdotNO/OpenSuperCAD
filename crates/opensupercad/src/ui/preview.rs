@@ -13,6 +13,8 @@ use osc_engine::mesh::Mesh;
 use osc_engine::raster::RasterOptions;
 use osc_engine::{Camera, CancelToken, Engine, View};
 
+use osc_project::CameraPosition;
+
 use crate::pipeline::{self, JobResult};
 
 const FRAME: (u32, u32) = (1200, 900);
@@ -40,6 +42,7 @@ pub struct Preview {
     rotation: [f32; 3],
     zoom: f32,
     pan: [f32; 2],
+    pub(super) invert_wheel_zoom: bool,
     /// The rasterised view, handed to the GPU as is: no PNG round trip, so
     /// a new frame paints at once and the old one stays until it does.
     frame: Option<Arc<RenderImage>>,
@@ -104,18 +107,36 @@ impl Animation {
 }
 
 impl Preview {
+    pub(super) fn camera_position(&self) -> CameraPosition {
+        CameraPosition {
+            rotation: self.rotation,
+            zoom: self.zoom,
+            pan: self.pan,
+        }
+    }
+
     pub fn new(engine: Option<Arc<Engine>>) -> Self {
+        let settings = osc_project::Store::default_location().app_settings();
+        let camera = settings
+            .camera
+            .filter(|c| (0.05..=50.).contains(&c.zoom))
+            .unwrap_or(CameraPosition {
+                rotation: View::Iso.rotation().map(|v| v as f32),
+                zoom: 1.0,
+                pan: [0., 0.],
+            });
         Self {
             engine,
             scratch: pipeline::scratch_dir(),
             mesh: None,
             edges: Arc::new(Vec::new()),
-            show_edges: true,
-            show_axes: true,
-            show_grid: true,
-            rotation: View::Iso.rotation().map(|v| v as f32),
-            zoom: 1.0,
-            pan: [0.0, 0.0],
+            show_edges: settings.show_edges,
+            show_axes: settings.show_axes,
+            show_grid: settings.show_grid,
+            invert_wheel_zoom: settings.invert_wheel_zoom,
+            rotation: camera.rotation,
+            zoom: camera.zoom,
+            pan: camera.pan,
             frame: None,
             openscad_image: None,
             drag_from: None,
@@ -581,6 +602,12 @@ impl Preview {
             .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
                 let flag = field(this);
                 *flag = !*flag;
+                super::save_appearance(|settings| {
+                    settings.show_edges = this.show_edges;
+                    settings.show_axes = this.show_axes;
+                    settings.show_grid = this.show_grid;
+                });
+                cx.notify();
                 this.rasterize(cx);
             }))
     }
@@ -598,6 +625,11 @@ impl Preview {
             .xsmall()
             .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| this.set_view(view, cx)))
     }
+}
+
+fn wheel_zoom(zoom: f32, delta: f32, inverted: bool) -> f32 {
+    let delta = if inverted { -delta } else { delta };
+    (zoom * (1.0 - delta * 0.002)).clamp(0.05, 50.0)
 }
 
 fn summary(result: &JobResult) -> String {
@@ -704,7 +736,7 @@ impl Render for Preview {
             )
             .on_scroll(cx.listener(|this, e: &ScrollEvent, _, cx| {
                 let d = e.delta.pixel_delta(px(16.));
-                this.zoom = (this.zoom * (1.0 - f32::from(d.y) * 0.002)).clamp(0.05, 50.0);
+                this.zoom = wheel_zoom(this.zoom, f32::from(d.y), this.invert_wheel_zoom);
                 this.openscad_image = None;
                 this.rasterize(cx);
             }))
@@ -787,5 +819,16 @@ mod tests {
             pixels: vec![0; 4],
         };
         assert!(render_image(short).is_none());
+    }
+    #[test]
+    fn inverted_wheel_reverses_zoom_and_keeps_limits() {
+        assert!(super::wheel_zoom(1., 16., false) < 1.);
+        assert!(super::wheel_zoom(1., 16., true) > 1.);
+        assert_eq!(
+            super::wheel_zoom(2., -16., false),
+            super::wheel_zoom(2., 16., true)
+        );
+        assert_eq!(super::wheel_zoom(50., 16., true), 50.);
+        assert_eq!(super::wheel_zoom(0.05, -16., true), 0.05);
     }
 }

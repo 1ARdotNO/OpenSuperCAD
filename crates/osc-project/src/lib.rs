@@ -17,7 +17,10 @@ use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
-pub use store::{AppSettings, RecentProject, Store};
+pub use store::{
+    AppSettings, CameraPosition, LeftTab, PanelSizes, RecentProject, RightTab, Store,
+    WindowPlacement,
+};
 pub use thread::{Message, Role, Thread, ThreadSummary};
 
 #[derive(Debug, thiserror::Error)]
@@ -296,7 +299,11 @@ mod tests {
         let mut s = p.settings();
         assert!(s.auto_checkpoint());
         s.main_file = Some("parts/a.scad".into());
+        s.default_agent = Some("claude-code".into());
+        s.openscad_backend = Some("manifold".into());
+        s.auto_checkpoint = Some(false);
         p.save_settings(&s).unwrap();
+        assert_eq!(Project::open(root).unwrap().settings(), s);
         assert_eq!(p.main_file().as_deref(), Some("parts/a.scad"));
         // Settings dir is not listed.
         assert!(!p.files().iter().any(|f| f.contains("settings")));
