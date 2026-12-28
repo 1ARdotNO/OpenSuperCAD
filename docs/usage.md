@@ -16,7 +16,10 @@ One window per project, with docks around a central editor.
 ```
 
 - **Project panel** (left): file tree, outline of the open file, and git
-  (changes, commit, checkpoints).
+  (changes, commit, checkpoints). The Files tab shows only `.scad` files
+  and their parent folders. Folders start collapsed. Each project remembers
+  which folders you expanded, including nested folders. Quick Open still
+  searches all project files.
 - **Editor** (center): tabs for every open file (a dot marks unsaved edits)
   and OpenSCAD source with tree-sitter highlighting and line numbers. While
   you edit a library that the main file pulls in with `use`/`include`, the

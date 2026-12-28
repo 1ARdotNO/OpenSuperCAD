@@ -1,4 +1,4 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
@@ -154,6 +154,21 @@ impl Store {
             .join(format!("{:016x}", fnv1a(root.to_string_lossy().as_bytes())))
     }
 
+    /// Relative paths of expanded folders in this user's project panel.
+    pub fn expanded_folders(&self, root: &Path) -> BTreeSet<String> {
+        read_json(&self.project_dir(root).join("expanded-folders.json"))
+            .ok()
+            .flatten()
+            .unwrap_or_default()
+    }
+
+    pub fn save_expanded_folders(&self, root: &Path, folders: &BTreeSet<String>) -> Result<()> {
+        write_json(
+            &self.project_dir(root).join("expanded-folders.json"),
+            folders,
+        )
+    }
+
     /// The agent settings (mode, model, effort…) last chosen in this
     /// project for `agent`: option id → value. Kept with the app's data,
     /// not the shared project settings, since they're a personal choice.
@@ -265,6 +280,23 @@ mod tests {
     }
     use super::*;
     use crate::Role;
+
+    #[test]
+    fn expanded_folders_are_local_to_each_project() {
+        let data = tempfile::tempdir().unwrap();
+        let store = Store::at(data.path());
+        let root = Path::new("one");
+        assert!(store.expanded_folders(root).is_empty());
+        let folders = BTreeSet::from(["lib/parts".to_owned()]);
+        store.save_expanded_folders(root, &folders).unwrap();
+        let reopened = Store::at(data.path());
+        assert_eq!(reopened.expanded_folders(root), folders);
+        assert!(reopened.expanded_folders(Path::new("two")).is_empty());
+        reopened
+            .save_expanded_folders(root, &BTreeSet::new())
+            .unwrap();
+        assert!(store.expanded_folders(root).is_empty());
+    }
 
     #[test]
     fn app_settings_round_trip() {

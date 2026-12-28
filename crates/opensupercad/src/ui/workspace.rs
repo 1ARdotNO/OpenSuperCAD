@@ -1,5 +1,6 @@
 //! The main window: Zed-style docks around the editor and the preview.
 
+use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -12,7 +13,7 @@ use gpui_kit::component::menu::{AppMenuBar, DropdownMenu};
 use gpui_kit::component::notification::Notification;
 use gpui_kit::component::scroll::ScrollableElement;
 use gpui_kit::component::tab::{Tab, TabBar};
-use gpui_kit::component::tree::{Tree, TreeEntry, TreeItem, TreeState};
+use gpui_kit::component::tree::{Tree, TreeEntry, TreeEvent, TreeItem, TreeState};
 use gpui_kit::component::{
     ActiveTheme, Icon, IconName, Selectable, Sizable, TitleBar, WindowExt, h_flex, h_resizable,
     resizable_panel, v_flex, v_resizable,
@@ -58,6 +59,7 @@ pub struct Workspace {
     recent: Vec<RecentProject>,
     files: Vec<String>,
     file_tree: Entity<TreeState>,
+    expanded_folders: BTreeSet<String>,
     open_file: Option<PathBuf>,
     /// The active tab's editor (a blank editor when no file is open). The
     /// active tab's `dirty`/`disk_mtime` live in the fields below and are
@@ -114,6 +116,26 @@ impl Workspace {
 
         let subs = vec![
             cx.subscribe_in(&editor, window, Self::on_editor_event),
+            cx.subscribe_in(
+                &file_tree,
+                window,
+                |this, _, event: &TreeEvent, window, cx| {
+                    let Some(project) = &this.project else { return };
+                    match event {
+                        TreeEvent::Expanded(id) => this.expanded_folders.insert(id.to_string()),
+                        TreeEvent::Collapsed(id) => this.expanded_folders.remove(id.as_ref()),
+                    };
+                    if let Err(e) = this
+                        .store
+                        .save_expanded_folders(project.root(), &this.expanded_folders)
+                    {
+                        window.push_notification(
+                            Notification::error(format!("Saving folder state failed: {e}")),
+                            cx,
+                        );
+                    }
+                },
+            ),
             cx.subscribe_in(&preview, window, |this, _, ev: &PreviewEvent, _, cx| {
                 let PreviewEvent::Finished(result) = ev;
                 this.diagnostics = result.diagnostics.clone();
@@ -242,6 +264,7 @@ impl Workspace {
             project: None,
             files: Vec::new(),
             file_tree,
+            expanded_folders: BTreeSet::new(),
             open_file: None,
             blank_editor: editor.clone(),
             editor,
@@ -324,11 +347,12 @@ impl Workspace {
         let settings = project.settings();
         let name = project.name();
         let root = project.root().to_path_buf();
+        self.expanded_folders = self.store.expanded_folders(&root);
+        self.files = project.files();
         self.project = Some(project);
         self.open_file = None;
-        self.files.clear();
         self.preview.update(cx, |p, cx| p.clear(cx));
-        self.refresh_files(cx);
+        self.rebuild_file_tree(cx);
         self.git.update(cx, |g, cx| g.set_project(Some(&root), cx));
         self.apply_backend(settings.openscad_backend.clone(), cx);
         let registry = self.registry.clone();
@@ -559,7 +583,11 @@ impl Workspace {
             return;
         }
         self.files = files;
-        let items = build_tree(&self.files);
+        self.rebuild_file_tree(cx);
+    }
+
+    fn rebuild_file_tree(&self, cx: &mut Context<Self>) {
+        let items = build_tree(&self.files, &self.expanded_folders);
         self.file_tree.update(cx, |t, cx| t.set_items(items, cx));
         cx.notify();
     }
@@ -1382,23 +1410,30 @@ impl Workspace {
                 let weak = cx.entity().downgrade();
                 let root = self.project.as_ref().map(|p| p.root().to_path_buf());
                 let open = self.open_file.clone();
+                // Keep the thin icon strokes legible on both sidebar backgrounds.
+                let (folder_color, file_color) = if theme.is_dark() {
+                    (rgb(0xf2bd62), rgb(0x84b9ee))
+                } else {
+                    (rgb(0xa35b08), rgb(0x2868ab))
+                };
                 Tree::new(
                     &self.file_tree,
                     move |ix, entry: &TreeEntry, _selected, _, _| {
                         let id = entry.item().id.to_string();
                         let path = root.as_ref().map(|r| r.join(&id));
                         let is_open = path.is_some() && path == open;
-                        let icon = if entry.is_folder() {
-                            if entry.is_expanded() {
+                        let is_folder = entry.is_folder();
+                        let icon = if is_folder {
+                            let name = if entry.is_expanded() {
                                 IconName::FolderOpen
                             } else {
                                 IconName::Folder
-                            }
+                            };
+                            Icon::new(name).text_color(folder_color)
                         } else {
-                            IconName::File
+                            Icon::new(IconName::File).text_color(file_color)
                         };
                         let weak = weak.clone();
-                        let is_folder = entry.is_folder();
                         ListItem::new(ix)
                             .selected(is_open)
                             .pl(px(8.) + px(12.) * entry.depth() as f32)
@@ -1406,7 +1441,7 @@ impl Workspace {
                                 h_flex()
                                     .gap_1p5()
                                     .text_sm()
-                                    .child(Icon::new(icon).small())
+                                    .child(icon.small())
                                     .child(entry.item().label.clone()),
                             )
                             .on_click(move |_, window, cx| {
@@ -1936,8 +1971,8 @@ fn is_scad(path: &Path) -> bool {
     path.extension().is_some_and(|e| e == "scad")
 }
 
-/// Turn sorted project-relative paths into a folder tree (folders first).
-fn build_tree(files: &[String]) -> Vec<TreeItem> {
+/// Only the project panel filters the list. Quick Open keeps all files.
+fn build_tree(files: &[String], expanded: &BTreeSet<String>) -> Vec<TreeItem> {
     #[derive(Default)]
     struct Node {
         dirs: std::collections::BTreeMap<String, Node>,
@@ -1945,6 +1980,12 @@ fn build_tree(files: &[String]) -> Vec<TreeItem> {
     }
     let mut root = Node::default();
     for f in files {
+        if !Path::new(f)
+            .extension()
+            .is_some_and(|ext| ext.eq_ignore_ascii_case("scad"))
+        {
+            continue;
+        }
         let parts: Vec<&str> = f.split('/').collect();
         let mut node = &mut root;
         for dir in &parts[..parts.len() - 1] {
@@ -1952,7 +1993,7 @@ fn build_tree(files: &[String]) -> Vec<TreeItem> {
         }
         node.files.push(f.clone());
     }
-    fn convert(node: &Node, prefix: &str) -> Vec<TreeItem> {
+    fn convert(node: &Node, prefix: &str, expanded: &BTreeSet<String>) -> Vec<TreeItem> {
         let mut out = Vec::new();
         for (name, child) in &node.dirs {
             let id = if prefix.is_empty() {
@@ -1962,8 +2003,8 @@ fn build_tree(files: &[String]) -> Vec<TreeItem> {
             };
             out.push(
                 TreeItem::new(id.clone(), name.clone())
-                    .expanded(true)
-                    .children(convert(child, &id)),
+                    .expanded(expanded.contains(&id))
+                    .children(convert(child, &id, expanded)),
             );
         }
         for f in &node.files {
@@ -1972,7 +2013,7 @@ fn build_tree(files: &[String]) -> Vec<TreeItem> {
         }
         out
     }
-    convert(&root, "")
+    convert(&root, "", expanded)
 }
 
 impl Focusable for Workspace {
@@ -2141,7 +2182,7 @@ impl gpui_kit::Render for Workspace {
 
 #[cfg(test)]
 mod tests {
-    use super::build_tree;
+    use super::{BTreeSet, build_tree};
 
     #[test]
     fn tree_groups_folders() {
@@ -2150,9 +2191,35 @@ mod tests {
             "lib/b.scad".to_owned(),
             "lib/x/c.scad".to_owned(),
         ];
-        let tree = build_tree(&files);
+        let tree = build_tree(&files, &BTreeSet::new());
+        assert!(!tree[0].is_expanded());
+        assert!(!tree[0].children[0].is_expanded());
         assert_eq!(tree.len(), 2);
         assert_eq!(tree[0].id.as_ref(), "lib");
         assert_eq!(tree[1].id.as_ref(), "a.scad");
+    }
+
+    #[test]
+    fn tree_filters_files_and_restores_nested_folders_by_path() {
+        let files = [
+            "assets/logo.svg",
+            "lib/a.stl",
+            "lib/x/a.SCAD",
+            "other/x/b.scad",
+            "notes.md",
+        ]
+        .map(String::from);
+        let mut expanded = BTreeSet::from(["lib/x".to_owned()]);
+        let tree = build_tree(&files, &expanded);
+        assert_eq!(tree.len(), 2);
+        assert_eq!(tree[0].children.len(), 1);
+        assert!(!tree[0].is_expanded());
+        assert!(tree[0].children[0].is_expanded());
+        assert!(!tree[1].children[0].is_expanded());
+        expanded.insert("lib".to_owned());
+        let refreshed = build_tree(&files, &expanded);
+        assert!(refreshed[0].is_expanded());
+        assert!(refreshed[0].children[0].is_expanded());
+        assert!(build_tree(&["readme.txt".into()], &expanded).is_empty());
     }
 }
