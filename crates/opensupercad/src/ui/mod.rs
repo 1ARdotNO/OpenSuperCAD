@@ -19,6 +19,7 @@ use gpui_kit::component::highlighter::{LanguageConfig, LanguageRegistry};
 use gpui_kit::component::menu::AppMenuBar;
 use gpui_kit::component::{GlobalState, Theme, ThemeMode, TitleBar};
 use gpui_kit::*;
+use osc_project::{AppSettings, Store, WindowPlacement};
 
 pub use workspace::Workspace;
 
@@ -84,13 +85,56 @@ pub struct OpenRecent {
     pub ix: usize,
 }
 
+fn theme_mode(dark: bool) -> ThemeMode {
+    if dark {
+        ThemeMode::Dark
+    } else {
+        ThemeMode::Light
+    }
+}
+
+fn save_appearance(change: impl FnOnce(&mut AppSettings)) {
+    let store = Store::default_location();
+    let mut settings = store.app_settings();
+    change(&mut settings);
+    if let Err(err) = store.save_app_settings(&settings) {
+        eprintln!("Failed to save appearance settings: {err}");
+    }
+}
+
+fn restore_window(saved: Option<WindowPlacement>, cx: &App) -> WindowBounds {
+    let Some(saved) = saved else {
+        return WindowBounds::centered(None, size(px(1480.), px(920.)), cx);
+    };
+    let origin = point(px(saved.origin[0]), px(saved.origin[1]));
+    let mut size = size(px(saved.size[0].max(900.)), px(saved.size[1].max(560.)));
+    // Keep the title bar reachable if the previous monitor was disconnected.
+    let anchor = origin + point(size.width / 2., px(16.));
+    let bounds = if cx.displays().iter().any(|d| d.bounds().contains(&anchor)) {
+        Bounds::new(origin, size)
+    } else {
+        if let Some(display) = cx.primary_display() {
+            let available = display.visible_bounds().size;
+            size.width = size.width.min(available.width);
+            size.height = size.height.min(available.height);
+        }
+        Bounds::centered(None, size, cx)
+    };
+    if saved.maximized {
+        WindowBounds::Maximized(bounds)
+    } else {
+        WindowBounds::Windowed(bounds)
+    }
+}
+
 pub fn run(path: Option<PathBuf>) -> anyhow::Result<()> {
     gpui_kit::application()
         .with_assets(gpui_kit::assets::AllAssets)
         .with_quit_mode(QuitMode::LastWindowClosed)
         .run(move |cx: &mut App| {
             gpui_kit::init(cx);
-            Theme::change(ThemeMode::Dark, None, cx);
+            let settings = Store::default_location().app_settings();
+            Theme::change(theme_mode(settings.dark_theme), None, cx);
             register_openscad_language();
             bind_keys(cx);
             cx.on_action(|_: &Quit, cx| cx.quit());
@@ -98,20 +142,16 @@ pub fn run(path: Option<PathBuf>) -> anyhow::Result<()> {
             updates::register(cx);
             updates::start_polling(cx);
             cx.on_action(|_: &ToggleTheme, cx| {
-                let mode = if cx.theme_is_dark() {
-                    ThemeMode::Light
-                } else {
-                    ThemeMode::Dark
-                };
-                Theme::change(mode, None, cx);
+                let dark = !cx.theme_is_dark();
+                Theme::change(theme_mode(dark), None, cx);
+                save_appearance(|settings| settings.dark_theme = dark);
             });
             cx.set_menus(menus());
             GlobalState::global_mut(cx)
                 .set_app_menus(menus().into_iter().map(|m| m.owned()).collect());
 
-            let bounds = Bounds::centered(None, size(px(1480.), px(920.)), cx);
             let options = WindowOptions {
-                window_bounds: Some(WindowBounds::Windowed(bounds)),
+                window_bounds: Some(restore_window(settings.window, cx)),
                 window_min_size: Some(size(px(900.), px(560.))),
                 window_decorations: Some(WindowDecorations::Client),
                 app_id: Some("opensupercad".into()),

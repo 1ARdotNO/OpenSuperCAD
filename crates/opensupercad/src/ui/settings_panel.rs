@@ -12,6 +12,7 @@ use osc_project::{Project, ProjectSettings, Store};
 
 pub enum SettingsEvent {
     Changed(ProjectSettings),
+    InvertWheelZoom(bool),
     DownloadOpenScad,
     LocateOpenScad,
     AutoOpenScad,
@@ -256,6 +257,7 @@ impl Render for SettingsPanel {
                 ));
         }
         let openscad = self.openscad.clone();
+        let app_settings = Store::default_location().app_settings();
         list = list
             .child(heading("OPENSCAD"))
             .child(row(
@@ -325,13 +327,25 @@ impl Render for SettingsPanel {
                 ),
             )
             .child(row(
+                "Invert mouse wheel zoom",
+                "Reverse the zoom direction in the 3D preview.",
+                Switch::new("invert-wheel-zoom")
+                    .checked(app_settings.invert_wheel_zoom)
+                    .small()
+                    .on_click(cx.listener(|_, enabled: &bool, _, cx| {
+                        cx.emit(SettingsEvent::InvertWheelZoom(*enabled));
+                        cx.notify();
+                    }))
+                    .into_any_element(),
+            ))
+            .child(row(
                 "Check for updates on start",
                 "At most once a day. Updates are only installed when you click Update, after their SHA-256 checksum is verified.",
                 h_flex()
                     .gap_2()
                     .child(
                         Switch::new("check-updates")
-                            .checked(Store::default_location().app_settings().check_for_updates)
+                            .checked(app_settings.check_for_updates)
                             .small()
                             .on_click(cx.listener(|_, v: &bool, _, cx| {
                                 let store = Store::default_location();

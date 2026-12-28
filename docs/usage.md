@@ -65,7 +65,14 @@ verified, see [installation.md](installation.md#installing-openscad)),
 **Locate…** and *Find automatically*, toggles the theme and opens
 `agents.json`.
 
-Settings are stored in `<project>/.opensupercad/settings.json`, which you can
+Hold Ctrl and scroll over the editor to change the font size across tabs.
+Select **Invert mouse wheel zoom** in Settings to reverse scrolling in the
+3D preview. The app remembers these preferences, the theme, preview overlays,
+camera, panel sizes, visibility and selected tabs across sessions. Window
+size and maximization are restored as well. On Wayland, the compositor
+controls window placement.
+
+Project settings are stored in `<project>/.opensupercad/settings.json`, which you can
 commit to share them:
 
 ```json

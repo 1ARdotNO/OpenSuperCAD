@@ -14,14 +14,14 @@ use gpui_kit::component::scroll::ScrollableElement;
 use gpui_kit::component::tab::{Tab, TabBar};
 use gpui_kit::component::tree::{Tree, TreeEntry, TreeItem, TreeState};
 use gpui_kit::component::{
-    ActiveTheme, Icon, IconName, Selectable, Sizable, TitleBar, WindowExt, h_flex, h_resizable,
-    resizable_panel, v_flex, v_resizable,
+    ActiveTheme, Icon, IconName, ResizableState, Selectable, Sizable, TitleBar, WindowExt, h_flex,
+    h_resizable, resizable_panel, v_flex, v_resizable,
 };
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 use osc_engine::{Diagnostic, Engine, Severity, View};
 use osc_mcp::control::{ControlReply, ControlRequest};
-use osc_project::{Project, RecentProject, Store};
+use osc_project::{LeftTab, PanelSizes, Project, RecentProject, RightTab, Store};
 
 use super::agent_panel::{AgentPanel, AgentPanelEvent};
 use super::customizer::{Customizer, CustomizerEvent};
@@ -30,22 +30,10 @@ use super::preview::{Preview, PreviewEvent};
 use super::settings_panel::{SettingsEvent, SettingsPanel};
 use super::*;
 
-#[derive(Clone, Copy, PartialEq)]
-enum LeftTab {
-    Files,
-    Outline,
-    Git,
-}
-
-#[derive(Clone, Copy, PartialEq)]
-enum RightTab {
-    Customizer,
-    Console,
-}
-
 pub struct Workspace {
     focus: FocusHandle,
     store: Store,
+    placement: WindowPlacement,
     engine: Option<Arc<Engine>>,
     /// The discovered OpenSCAD before per-project settings are applied.
     base_engine: Option<Engine>,
@@ -69,6 +57,7 @@ pub struct Workspace {
     tabs: Vec<OpenTab>,
     /// Keeps the active tab scrolled into view when the tabs overflow.
     tab_scroll: ScrollHandle,
+    editor_font_size: Option<f32>,
     active_tab: Option<usize>,
     diagnostics: Vec<Diagnostic>,
     preview: Entity<Preview>,
@@ -78,12 +67,31 @@ pub struct Workspace {
     menu_bar: Entity<AppMenuBar>,
     left_tab: LeftTab,
     right_tab: RightTab,
+    panels: PanelSizes,
+    side_split: Entity<ResizableState>,
+    editor_split: Entity<ResizableState>,
+    console_split: Entity<ResizableState>,
     show_left: bool,
     show_console: bool,
     show_agent: bool,
     param_gen: u64,
     _poll: Task<()>,
     _subs: Vec<Subscription>,
+}
+
+fn window_placement(bounds: WindowBounds, previous: Option<WindowPlacement>) -> WindowPlacement {
+    let normal = bounds.get_bounds();
+    let mut placement = WindowPlacement {
+        origin: [normal.origin.x.into(), normal.origin.y.into()],
+        size: [normal.size.width.into(), normal.size.height.into()],
+        maximized: false,
+    };
+    // Some platforms report the entire screen instead of the restore bounds.
+    if !matches!(bounds, WindowBounds::Windowed(_)) {
+        placement = previous.unwrap_or(placement);
+        placement.maximized = matches!(bounds, WindowBounds::Maximized(_));
+    }
+    placement
 }
 
 impl Workspace {
@@ -94,6 +102,7 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) -> Self {
         let store = Store::default_location();
+        let appearance = store.app_settings();
         let engine = Engine::discover().ok().map(Arc::new);
         let openscad_version = engine.as_ref().and_then(|e| e.version().ok());
         let registry = crate::agents::registry();
@@ -113,6 +122,20 @@ impl Workspace {
         let git = cx.new(|cx| GitPanel::new(window, cx));
 
         let subs = vec![
+            cx.observe_window_bounds(window, |this, window, _| {
+                this.placement = window_placement(window.window_bounds(), Some(this.placement));
+            }),
+            // Save once on close, including a quit during a drag or resize.
+            cx.on_release(|this, cx| {
+                this.capture_panel_sizes(cx);
+                let camera = this.preview.read(cx).camera_position();
+                save_appearance(|settings| {
+                    settings.panels = this.panels;
+                    settings.editor_font_size = this.editor_font_size;
+                    settings.window = Some(this.placement);
+                    settings.camera = Some(camera);
+                });
+            }),
             cx.subscribe_in(&editor, window, Self::on_editor_event),
             cx.subscribe_in(&preview, window, |this, _, ev: &PreviewEvent, _, cx| {
                 let PreviewEvent::Finished(result) = ev;
@@ -157,6 +180,21 @@ impl Workspace {
                 |this, _, ev: &SettingsEvent, window, cx| {
                     let settings = match ev {
                         SettingsEvent::Changed(settings) => settings,
+                        SettingsEvent::InvertWheelZoom(enabled) => {
+                            let mut settings = this.store.app_settings();
+                            settings.invert_wheel_zoom = *enabled;
+                            if let Err(e) = this.store.save_app_settings(&settings) {
+                                window.push_notification(
+                                    Notification::error(format!("Saving settings failed: {e}")),
+                                    cx,
+                                );
+                            } else {
+                                this.preview.update(cx, |preview, _| {
+                                    preview.invert_wheel_zoom = *enabled;
+                                });
+                            }
+                            return;
+                        }
                         SettingsEvent::DownloadOpenScad => {
                             return this.download_openscad(window, cx);
                         }
@@ -233,6 +271,7 @@ impl Workspace {
             focus: cx.focus_handle(),
             recent: store.recent_projects(),
             store,
+            placement: window_placement(window.window_bounds(), appearance.window),
             base_engine: engine.as_deref().cloned(),
             engine,
             registry,
@@ -249,6 +288,7 @@ impl Workspace {
             disk_mtime: None,
             tabs: Vec::new(),
             tab_scroll: ScrollHandle::new(),
+            editor_font_size: appearance.editor_font_size.map(|size| size.clamp(8., 48.)),
             active_tab: None,
             diagnostics: Vec::new(),
             preview,
@@ -256,11 +296,15 @@ impl Workspace {
             agent,
             git,
             menu_bar,
-            left_tab: LeftTab::Files,
-            right_tab: RightTab::Customizer,
-            show_left: true,
-            show_console: true,
-            show_agent: true,
+            left_tab: appearance.left_tab,
+            right_tab: appearance.right_tab,
+            panels: appearance.panels,
+            side_split: cx.new(|_| ResizableState::default()),
+            editor_split: cx.new(|_| ResizableState::default()),
+            console_split: cx.new(|_| ResizableState::default()),
+            show_left: appearance.show_left,
+            show_console: appearance.show_console,
+            show_agent: appearance.show_agent,
             param_gen: 0,
             _poll: poll,
             _subs: subs,
@@ -1261,6 +1305,37 @@ impl Workspace {
     // Rendering
     // ---------------------------------------------------------------------
 
+    fn capture_panel_sizes(&mut self, cx: &App) {
+        // Hidden slots measure zero and the welcome screen has no splitters.
+        let measured = |state: &Entity<ResizableState>, slot: usize, previous: f32| {
+            state
+                .read(cx)
+                .sizes()
+                .get(slot)
+                .copied()
+                .map(f32::from)
+                .filter(|value| *value > 0.)
+                .unwrap_or(previous)
+        };
+        let sizes = &mut self.panels;
+        sizes.project_width = measured(&self.side_split, 0, sizes.project_width);
+        sizes.agent_width = measured(&self.side_split, 2, sizes.agent_width);
+        sizes.preview_width = measured(&self.editor_split, 1, sizes.preview_width);
+        sizes.console_height = measured(&self.console_split, 1, sizes.console_height);
+    }
+
+    fn save_panel_visibility(&mut self, cx: &mut Context<Self>) {
+        // Capture the outgoing layout before the next render hides a panel.
+        self.capture_panel_sizes(cx);
+        save_appearance(|settings| {
+            settings.panels = self.panels;
+            settings.show_left = self.show_left;
+            settings.show_console = self.show_console;
+            settings.show_agent = self.show_agent;
+        });
+        cx.notify();
+    }
+
     fn render_title_bar(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme().clone();
         let project_label = self
@@ -1321,7 +1396,7 @@ impl Workspace {
                         )
                         .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
                             this.show_left = !this.show_left;
-                            cx.notify();
+                            this.save_panel_visibility(cx);
                         })),
                 )
                 .child(
@@ -1337,7 +1412,7 @@ impl Workspace {
                         )
                         .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
                             this.show_console = !this.show_console;
-                            cx.notify();
+                            this.save_panel_visibility(cx);
                         })),
                 )
                 .child(
@@ -1349,7 +1424,7 @@ impl Workspace {
                         .tooltip_with_action("Agent panel", &ToggleAgentPanel, Some("Workspace"))
                         .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
                             this.show_agent = !this.show_agent;
-                            cx.notify();
+                            this.save_panel_visibility(cx);
                         })),
                 ),
         )
@@ -1374,6 +1449,7 @@ impl Workspace {
                     2 => LeftTab::Git,
                     _ => LeftTab::Files,
                 };
+                save_appearance(|settings| settings.left_tab = this.left_tab);
                 cx.notify();
             }));
 
@@ -1576,6 +1652,7 @@ impl Workspace {
                         } else {
                             RightTab::Console
                         };
+                        save_appearance(|settings| settings.right_tab = this.right_tab);
                         cx.notify();
                     })),
             )
@@ -1685,6 +1762,34 @@ impl Workspace {
     }
 
     fn render_editor(&self, cx: &mut Context<Self>) -> AnyElement {
+        let font_size = self
+            .editor_font_size
+            .unwrap_or_else(|| cx.theme().mono_font_size.into());
+        let resize_font = cx.listener(move |this, event: &ScrollEvent, _, cx| {
+            let delta = f32::from(event.delta.pixel_delta(px(16.)).y);
+            if delta != 0. {
+                let current = this.editor_font_size.unwrap_or(font_size);
+                this.editor_font_size = Some((current + delta.signum()).clamp(8., 48.));
+                cx.notify();
+            }
+            cx.stop_propagation();
+        });
+        // Capture Ctrl+wheel before the editor scrolls the document.
+        let wheel = canvas(
+            |bounds, window, _| window.insert_hitbox(bounds, HitboxBehavior::Normal),
+            move |_, hitbox, window, _| {
+                window.on_mouse_event(move |event: &ScrollEvent, phase, window, cx| {
+                    if phase.capture()
+                        && event.modifiers.control
+                        && hitbox.should_handle_scroll(window)
+                    {
+                        resize_font(event, window, cx);
+                    }
+                });
+            },
+        )
+        .absolute()
+        .size_full();
         let theme = cx.theme().clone();
         let title = match (&self.open_file, &self.project) {
             (Some(f), Some(p)) => p.relative(f),
@@ -1717,10 +1822,12 @@ impl Workspace {
                     ),
             )
             .child(
-                div()
-                    .flex_1()
-                    .min_h_0()
-                    .child(Editor::new(&self.editor).size_full().bordered(false)),
+                div().flex_1().min_h_0().relative().child(wheel).child(
+                    Editor::new(&self.editor)
+                        .size_full()
+                        .bordered(false)
+                        .text_size(px(font_size)),
+                ),
             )
             .into_any_element()
     }
@@ -1984,29 +2091,54 @@ impl Focusable for Workspace {
 impl gpui_kit::Render for Workspace {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme().clone();
-        let _ = window;
-
         let main: AnyElement = if self.project.is_none() {
             self.render_welcome(cx)
         } else {
+            // Leave room for both center panes when restoring on a smaller display.
+            let viewport = window.viewport_size();
+            let width = f32::from(viewport.width);
+            let agent_min = if self.show_agent { 280. } else { 0. };
+            let project = self
+                .panels
+                .project_width
+                .clamp(160., 480.)
+                .min((width - agent_min - 200.).max(160.));
+            let remaining = width - if self.show_left { project } else { 0. };
+            let agent = self
+                .panels
+                .agent_width
+                .clamp(280., 800.)
+                .min((remaining - 200.).max(280.));
+            let center_width = remaining - if self.show_agent { agent } else { 0. };
+            let preview = self
+                .panels
+                .preview_width
+                .clamp(100., (center_width - 100.).max(100.));
+            let console = self
+                .panels
+                .console_height
+                .clamp(100., (f32::from(viewport.height) - 200.).max(100.));
             let center = h_resizable("center")
+                .with_state(&self.editor_split)
                 .child(resizable_panel().child(self.render_editor(cx)))
                 .child(
-                    resizable_panel().size(px(520.)).child(
+                    resizable_panel().size(px(preview)).child(
                         v_resizable("preview-column")
+                            .with_state(&self.console_split)
                             .child(resizable_panel().child(self.preview.clone()))
                             .child(
                                 resizable_panel()
-                                    .size(px(300.))
+                                    .size(px(console))
                                     .visible(self.show_console)
                                     .child(self.render_right_bottom(cx)),
                             ),
                     ),
                 );
             h_resizable("workspace")
+                .with_state(&self.side_split)
                 .child(
                     resizable_panel()
-                        .size(px(240.))
+                        .size(px(project))
                         .size_range(px(160.)..px(480.))
                         .visible(self.show_left)
                         .child(self.render_left(cx)),
@@ -2014,7 +2146,7 @@ impl gpui_kit::Render for Workspace {
                 .child(resizable_panel().child(center))
                 .child(
                     resizable_panel()
-                        .size(px(400.))
+                        .size(px(agent))
                         .size_range(px(280.)..px(800.))
                         .visible(self.show_agent)
                         .child(self.agent.clone()),
@@ -2101,6 +2233,7 @@ impl gpui_kit::Render for Workspace {
             }))
             .on_action(cx.listener(|this, _: &NewThread, _, cx| {
                 this.show_agent = true;
+                this.save_panel_visibility(cx);
                 this.agent.update(cx, |a, cx| a.new_thread(cx));
             }))
             .on_action(
@@ -2108,20 +2241,20 @@ impl gpui_kit::Render for Workspace {
             )
             .on_action(cx.listener(|this, _: &ToggleProjectPanel, _, cx| {
                 this.show_left = !this.show_left;
-                cx.notify();
+                this.save_panel_visibility(cx);
             }))
             .on_action(cx.listener(|this, _: &ToggleConsole, _, cx| {
                 this.show_console = !this.show_console;
-                cx.notify();
+                this.save_panel_visibility(cx);
             }))
             .on_action(cx.listener(|this, _: &ToggleAgentPanel, _, cx| {
                 this.show_agent = !this.show_agent;
-                cx.notify();
+                this.save_panel_visibility(cx);
             }))
             .on_action(cx.listener(|this, _: &FocusGit, _, cx| {
                 this.show_left = true;
                 this.left_tab = LeftTab::Git;
-                cx.notify();
+                this.save_panel_visibility(cx);
             }))
             .on_action(cx.listener(|this, _: &ViewTop, _, cx| this.view(View::Top, cx)))
             .on_action(cx.listener(|this, _: &ViewBottom, _, cx| this.view(View::Bottom, cx)))
